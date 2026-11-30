@@ -1,4 +1,4 @@
-const CACHE = 'italiano-v37';
+const CACHE = 'italiano-v38';
 const ASSETS = [
   './',
   'index.html',
