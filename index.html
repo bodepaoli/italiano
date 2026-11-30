@@ -153,6 +153,7 @@
   .quiz-feedback.correct { background: rgba(0,146,70,0.15); border: 1px solid #4ade80; color: #4ade80; }
   .quiz-feedback.wrong { background: rgba(206,43,55,0.15); border: 1px solid #f87171; color: #f87171; }
   .quiz-controls { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 20px 0; align-items: center; justify-content: center; }
+  .quiz-tenses { flex-wrap: wrap; justify-content: center; }
   .quiz-toggle { display: inline-flex; gap: 0; background: var(--dark2); border: 1px solid var(--border); border-radius: 999px; padding: 3px; }
   .qt-btn { padding: 6px 14px; border: none; background: transparent; color: var(--muted); font-family: 'DM Sans', sans-serif; font-size: 0.8rem; font-weight: 500; cursor: pointer; border-radius: 999px; transition: all 0.2s; white-space: nowrap; }
   .qt-btn:hover { color: var(--text); }
@@ -349,7 +350,7 @@
   <div class="nav-brand">
     <div class="flag"><div class="flag-g"></div><div class="flag-w"></div><div class="flag-r"></div></div>
     Bo's Italian
-    <span class="nav-version">v37</span>
+    <span class="nav-version">v38</span>
   </div>
   <div class="nav-stats">
     <div class="stat">Known: <span class="stat-num" id="known-count">0</span><span id="sync-dot" class="sync-dot none" title="Sync: not configured"></span></div>
@@ -396,6 +397,15 @@ let quizCurrent = null; // { kind, ... } — memoized per question so re-renders
 let quizMode = localStorage.getItem('quizMode') || 'vocab';      // 'vocab' | 'conjugate'
 let quizDir  = localStorage.getItem('quizDir')  || 'it-en';      // 'it-en' | 'en-it'
 let quizSrs  = localStorage.getItem('quizSrs') !== '0';          // default ON
+// Tenses included in Conjugate / Translate / Speak quizzes (multi-select, at least one)
+const QUIZ_TENSE_ORDER = ['pres','past','imperf','fut','cond'];   // same order as each verb's examples[]
+let quizTenses = (() => {
+  try {
+    const saved = JSON.parse(localStorage.getItem('quizTenses') || 'null');
+    const valid = Array.isArray(saved) ? saved.filter(t => QUIZ_TENSE_ORDER.includes(t)) : [];
+    return valid.length ? valid : QUIZ_TENSE_ORDER.slice();
+  } catch (e) { return QUIZ_TENSE_ORDER.slice(); }
+})();
 // SRS state — per-item: { c: correct count, w: wrong count, level: 0..6, last: ms, due: ms }
 let srs = JSON.parse(localStorage.getItem('srs') || '{}');
 let selectedModal = null;
@@ -1097,9 +1107,9 @@ function quizPool() {
   // Pool = current category filter (no search)
   const items = currentCat === 'All' ? DATA : DATA.filter(d => d.cat === currentCat);
   if (quizMode === 'conjugate') {
-    // Only verbs with full tense data
+    // Only verbs with full tense data for at least one selected tense
     return items.filter(d =>
-      d.tenses && d.tenses.pres && d.tenses.pres.length === 6
+      d.tenses && quizTenses.some(t => d.tenses[t] && d.tenses[t].length === 6)
     );
   }
   if (quizMode === 'translate' || quizMode === 'speak') {
@@ -1107,9 +1117,12 @@ function quizPool() {
     const pool = [];
     for (const item of items) {
       if (Array.isArray(item.examples)) {
-        for (const ex of item.examples) {
+        // Verb examples are one sentence per tense, in QUIZ_TENSE_ORDER — keep only selected tenses
+        const byTense = item.tenses && item.examples.length === QUIZ_TENSE_ORDER.length;
+        item.examples.forEach((ex, i) => {
+          if (byTense && !quizTenses.includes(QUIZ_TENSE_ORDER[i])) return;
           if (ex.it && ex.en) pool.push({ item, it: ex.it, en: ex.en });
-        }
+        });
       }
       // Phrase-type entries where it/en are full sentences
       if (item.type === 't-phrase' && item.it && item.en && item.it.split(/\s+/).length >= 2) {
@@ -1168,7 +1181,7 @@ function buildVocabQuestion() {
 
 function buildConjugateQuestion() {
   const item = quizItems[quizIndex];
-  const tenseKeys = ['pres','past','imperf','fut','cond'].filter(t => item.tenses && item.tenses[t] && item.tenses[t].length === 6);
+  const tenseKeys = quizTenses.filter(t => item.tenses && item.tenses[t] && item.tenses[t].length === 6);
   const tense = tenseKeys[Math.floor(Math.random() * tenseKeys.length)];
   const person = Math.floor(Math.random() * 6);
   const correct = item.tenses[tense][person];
@@ -1180,7 +1193,7 @@ function buildConjugateQuestion() {
       distractors.add(item.tenses[tense][i]);
     }
   }
-  // Same person, other tenses
+  // Same person, other selected tenses (never show tenses the user hasn't picked)
   for (const t of tenseKeys) {
     if (t !== tense && item.tenses[t][person] && item.tenses[t][person] !== correct) {
       distractors.add(item.tenses[t][person]);
@@ -1191,9 +1204,8 @@ function buildConjugateQuestion() {
   // Backfill from other verbs if we somehow didn't get 3 (e.g. tiny tense table)
   while (wrongs.length < 3) {
     const v = DATA[Math.floor(Math.random() * DATA.length)];
-    if (v.tenses && v.tenses.pres && v.tenses.pres[person] && v.tenses.pres[person] !== correct) {
-      wrongs.push(v.tenses.pres[person]);
-    }
+    const f = v.tenses && v.tenses[tense] && v.tenses[tense][person];
+    if (f && f !== correct && !wrongs.includes(f)) wrongs.push(f);
   }
   const options = [...wrongs, correct].sort(() => Math.random() - 0.5);
   const enHint = (item.tensesEn && item.tensesEn[tense] && item.tensesEn[tense][person]) || '';
@@ -1641,6 +1653,12 @@ function renderQuizControls() {
       <button class="qt-btn ${quizDir==='it-en'?'active':''}" onclick="setQuizDir('it-en')">🇮🇹 → 🇬🇧</button>
       <button class="qt-btn ${quizDir==='en-it'?'active':''}" onclick="setQuizDir('en-it')">🇬🇧 → 🇮🇹</button>
     </div>` : '';
+  // Tense picker for modes that test verb forms / verb sentences
+  const showTenses = quizMode === 'conjugate' || quizMode === 'translate' || quizMode === 'speak';
+  const tenseRow = showTenses ? `
+    <div class="quiz-toggle quiz-tenses" title="Tenses to quiz (tap to include / exclude)">
+      ${QUIZ_TENSE_ORDER.map(t => `<button class="qt-btn ${quizTenses.includes(t)?'active':''}" onclick="toggleQuizTense('${t}')">${TENSE_META[t].label}</button>`).join('')}
+    </div>` : '';
   return `
     <div class="quiz-controls">
       <div class="quiz-toggle">
@@ -1650,6 +1668,7 @@ function renderQuizControls() {
         <button class="qt-btn ${quizMode==='speak'?'active':''}" onclick="setQuizMode('speak')">🎤 Speak</button>
       </div>
       ${dirRow}
+      ${tenseRow}
       <button class="qt-btn srs-btn ${quizSrs?'active':''}" onclick="toggleSrs()" title="${quizSrs?'Smart mode: prioritizes overdue + missed words':'Random mode: any items in pool'}">${quizSrs?'🎯 Smart':'🎲 Random'}</button>
     </div>`;
 }
@@ -1668,6 +1687,17 @@ function setQuizDir(d) {
   // direction change just rebuilds current question
   quizCurrent = null;
   quizAnswered = false;
+  render();
+}
+function toggleQuizTense(t) {
+  if (quizTenses.includes(t)) {
+    if (quizTenses.length === 1) return;          // keep at least one tense
+    quizTenses = quizTenses.filter(x => x !== t);
+  } else {
+    quizTenses = QUIZ_TENSE_ORDER.filter(x => x === t || quizTenses.includes(x));
+  }
+  localStorage.setItem('quizTenses', JSON.stringify(quizTenses));
+  startQuiz();
   render();
 }
 function toggleSrs() {
